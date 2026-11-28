@@ -324,6 +324,7 @@ public:
 #endif
 #ifdef ECHO_FFMPEG_API
     std::unique_ptr<ffmpeg::events::Recorder> api_encoder;
+    std::string api_codec_used, api_codec_failures;
 #endif
 #ifdef GEODE_IS_MACOS
     pid_t ffmpeg_process = 0;
@@ -2525,6 +2526,8 @@ std::string Recorder::open_api_encoder(int fps) {
     long long pixels = (long long)width * (long long)height;
     long long bitrate = logic.render_bitrate > 0 ? logic.render_bitrate : std::max<long long>(pixels * fps / 4, 8'000'000);
     std::string error = "No usable video codec";
+    api_codec_used.clear();
+    api_codec_failures.clear();
     auto opened = std::ranges::find_if(attempts, [&](const auto& attempt) {
         const auto& [codec, color_fix] = attempt;
         ffmpeg::RenderSettings settings;
@@ -2553,7 +2556,12 @@ std::string Recorder::open_api_encoder(int fps) {
 #endif
         encoder = std::make_unique<ffmpeg::events::Recorder>();
         auto result = encoder->init(settings);
-        if (result.isErr()) error = result.unwrapErr();
+        if (result.isErr()) {
+            error = result.unwrapErr();
+            api_codec_failures += fmt::format("{}: {}\n", codec, error);
+        } else {
+            api_codec_used = codec;
+        }
         return result.isOk();
     });
     if (opened == attempts.end()) {
@@ -3137,6 +3145,12 @@ static void write_render_log(const Recorder& recorder) {
     render_log << fmt::format("merit {} build {}\n", Mod::get()->getVersion().toVString(), build_id());
     render_log << fmt::format("render {}x{} @{}fps codec={} platform={} capture={}\n", recorder.width, recorder.height, logic.render_fps, logic.render_codec,
         GEODE_PLATFORM_NAME, recorder.use_api ? "api" : recorder.nv12 ? "nv12 ring" : recorder.buffered_capture ? "bgra ring" : "bgra direct");
+#ifdef ECHO_FFMPEG_API
+    if (recorder.use_api) {
+        render_log << fmt::format("encoder_used={}\n", recorder.api_codec_used.empty() ? std::string("unknown") : recorder.api_codec_used);
+        if (!recorder.api_codec_failures.empty()) render_log << "encoder_failed_before:\n" << recorder.api_codec_failures;
+    }
+#endif
     render_log << fmt::format("frames={} video={:.3f}s wall={:.3f}s speed={:.2f} fps ({:.2f}x real time)\n", recorder.frames, frames / std::max(logic.render_fps, 1), wall_seconds,
         frames / std::max(wall_seconds, 1e-6), frames / std::max(logic.render_fps, 1) / std::max(wall_seconds, 1e-6));
     render_log << fmt::format("per frame: total={:.2f}ms read_back={:.2f}ms waiting_on_encoder={:.2f}ms encoder_write={:.2f}ms (encoder is on its own thread)\n",
